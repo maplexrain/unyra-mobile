@@ -1,14 +1,31 @@
 {
-  "name": "unyra-app",
+  "name": "unyra-mobile",
   "version": "1.0.0",
+  "description": "Mobile companion client for Unyra desktop — chat with your desktop agents over the local network",
+  "license": "MIT",
+  "author": "maplexrain",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/maplexrain/unyra-mobile.git"
+  },
   "main": "index.ts",
   "dependencies": {
     "@expo/metro-runtime": "~58.0.19",
+    "@react-native-async-storage/async-storage": "2.2.0",
     "expo": "~58.1.4",
+    "expo-camera": "~58.0.15",
+    "expo-device": "~58.0.5",
+    "expo-document-picker": "~58.0.5",
+    "expo-file-system": "~58.0.18",
+    "expo-image-picker": "~58.0.10",
+    "expo-network": "~58.0.6",
+    "expo-secure-store": "~58.0.4",
     "expo-status-bar": "~58.0.6",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "react-native": "0.88.2",
+    "react-native-safe-area-context": "~5.11.1",
+    "react-native-svg": "15.16.0",
     "react-native-web": "^0.21.4"
   },
   "devDependencies": {
