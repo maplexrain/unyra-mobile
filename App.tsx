@@ -6,18 +6,24 @@ import { PairingModal } from './src/components/PairingModal';
 import { BottomTabBar, type MainTab } from './src/components/chat/BottomTabBar';
 import { ChatListScreen } from './src/components/chat/ChatListScreen';
 import { ChatScreen } from './src/components/chat/ChatScreen';
+import { DocumentScreen } from './src/components/chat/DocumentScreen';
+import { GlossScreen } from './src/components/chat/GlossScreen';
 import { GoalsScreen } from './src/components/chat/GoalsScreen';
 import { KeepAlivePane } from './src/components/chat/KeepAlivePane';
 import { MeScreen } from './src/components/chat/MeScreen';
 import { ProfileEditScreen } from './src/components/chat/ProfileEditScreen';
 import { QrScanScreen } from './src/components/chat/QrScanScreen';
+import { ResourceScreen } from './src/components/chat/ResourceScreen';
 import { ScreenTransition } from './src/components/chat/ScreenTransition';
 import { SettingsScreen } from './src/components/chat/SettingsScreen';
+import { WebScreen } from './src/components/chat/WebScreen';
 import { useChats } from './src/chat/useChats';
 import { useGoals } from './src/chat/useGoals';
+import { useMessagePush } from './src/push/useMessagePush';
+import { subscribeNotificationTaps } from './src/push/notifications';
 import { useProfile } from './src/profile/useProfile';
 import { linkClient } from './src/link/client';
-import type { LinkChatSummary } from './src/link/chatProtocol';
+import type { LinkChatSummary, LinkResourceNode } from './src/link/chatProtocol';
 import { useLinkClient } from './src/link/useLinkClient';
 import { colors } from './src/theme';
 
@@ -27,9 +33,11 @@ type SubScreen =
   | { kind: 'editProfile' }
   | { kind: 'qrScan' }
   | { kind: 'settings' }
+  | { kind: 'document'; node: LinkResourceNode }
+  | { kind: 'web'; url: string; title: string }
   | null;
 
-const TAB_ORDER: Record<MainTab, number> = { chats: 0, me: 1 };
+const TAB_ORDER: Record<MainTab, number> = { chats: 0, gloss: 1, resource: 2, me: 3 };
 
 export default function App() {
   const state = useLinkClient();
@@ -37,6 +45,7 @@ export default function App() {
   const profile = useProfile(state);
   const chatCtrl = useChats(state, goals.selectedGoalId);
   const { markRead } = chatCtrl;
+  const push = useMessagePush({ chats: chatCtrl.chats, unreadByChat: chatCtrl.unreadByChat });
 
   const [tab, setTab] = useState<MainTab>('chats');
   const [tabDirection, setTabDirection] = useState<'forward' | 'back'>('forward');
@@ -125,6 +134,18 @@ export default function App() {
     openSub({ kind: 'settings' });
   }, [openSub]);
 
+  // Tapping a chat notification jumps straight into that thread.
+  const chatsRef = useRef(chatCtrl.chats);
+  chatsRef.current = chatCtrl.chats;
+  useEffect(
+    () =>
+      subscribeNotificationTaps((chatId) => {
+        const chat = chatsRef.current.find((c) => c.id === chatId);
+        if (chat) openChat(chat);
+      }),
+    [openChat],
+  );
+
   const handleSeen = useCallback(
     (seenCount?: number) => {
       if (!activeChatId) return;
@@ -136,7 +157,6 @@ export default function App() {
   const handleSelectGoal = useCallback(
     (goalId: string) => {
       goals.selectGoal(goalId);
-      setTab('chats');
       closeSub();
     },
     [goals, closeSub],
@@ -162,7 +182,7 @@ export default function App() {
   const renderSub = () => {
     if (!stack) return null;
     if (stack.kind === 'settings') {
-      return <SettingsScreen state={state} onBack={closeSub} />;
+      return <SettingsScreen state={state} push={push} onBack={closeSub} />;
     }
     if (stack.kind === 'chat' && activeChat) {
       return (
@@ -217,6 +237,19 @@ export default function App() {
         />
       );
     }
+    if (stack.kind === 'document' && goals.selectedGoalId) {
+      return (
+        <DocumentScreen
+          goalId={goals.selectedGoalId}
+          nodeId={stack.node.id}
+          title={stack.node.title}
+          onBack={closeSub}
+        />
+      );
+    }
+    if (stack.kind === 'web') {
+      return <WebScreen url={stack.url} title={stack.title} onBack={closeSub} />;
+    }
     return null;
   };
 
@@ -246,6 +279,30 @@ export default function App() {
               onOpenScanner={() => openSub({ kind: 'qrScan' })}
               onMarkUnread={(chatId) => chatCtrl.markUnread(chatId)}
               onTogglePin={(chatId) => chatCtrl.togglePin(chatId)}
+            />
+          </KeepAlivePane>
+          <KeepAlivePane active={!stack && tab === 'gloss'} direction={tabDirection}>
+            <GlossScreen
+              linkState={state}
+              goalId={goals.selectedGoalId}
+              goalTitle={goals.selectedGoal?.title ?? null}
+              active={!stack && tab === 'gloss'}
+              onOpenGoals={() => openSub({ kind: 'goals' })}
+              onOpenSettings={openSettings}
+            />
+          </KeepAlivePane>
+          <KeepAlivePane active={!stack && tab === 'resource'} direction={tabDirection}>
+            <ResourceScreen
+              linkState={state}
+              goalId={goals.selectedGoalId}
+              goalTitle={goals.selectedGoal?.title ?? null}
+              active={!stack && tab === 'resource'}
+              onOpenGoals={() => openSub({ kind: 'goals' })}
+              onOpenSettings={openSettings}
+              onOpenDocument={(node) => openSub({ kind: 'document', node })}
+              onOpenWeb={(node) =>
+                openSub({ kind: 'web', url: node.url ?? '', title: node.title })
+              }
             />
           </KeepAlivePane>
           <KeepAlivePane active={!stack && tab === 'me'} direction={tabDirection}>

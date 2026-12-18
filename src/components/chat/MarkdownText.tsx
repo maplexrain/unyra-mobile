@@ -1,14 +1,19 @@
-import { memo, useMemo, type ReactNode } from 'react';
+import { memo, useMemo, useState, type ReactNode } from 'react';
 import {
   Linking,
   Platform,
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
+  type LayoutChangeEvent,
   type StyleProp,
   type TextStyle,
+  type ViewStyle,
 } from 'react-native';
 import { colors } from '../../theme';
+import { LatexFormula } from './LatexFormula';
+import { splitMathSegments } from './latex';
 
 const monoFont = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' });
 
@@ -170,7 +175,90 @@ type Block =
   | { type: 'list'; items: { marker: string; text: string; indent: number }[] }
   | { type: 'quote'; text: string }
   | { type: 'table'; header: string[]; rows: string[][] }
+  | { type: 'math'; tex: string }
   | { type: 'hr' };
+
+interface MathFlowOptions {
+  keyPrefix: string;
+  text: string;
+  palette: Palette;
+  textStyle: StyleProp<TextStyle>;
+  mathColor: string;
+  mathFontSize: number;
+  maxWidth: number;
+  selectable: boolean;
+  containerStyle?: StyleProp<ViewStyle>;
+}
+
+/**
+ * Renders markdown inline content that contains LaTeX. Text segments stay as normal Text nodes
+ * (so markdown emphasis/links/code keep working) and formulas become SVG nodes in a wrapping row.
+ */
+function renderMathFlow({
+  keyPrefix,
+  text,
+  palette,
+  textStyle,
+  mathColor,
+  mathFontSize,
+  maxWidth,
+  selectable,
+  containerStyle,
+}: MathFlowOptions): ReactNode | null {
+  const segments = splitMathSegments(text);
+  if (!segments.some((segment) => segment.type === 'math')) return null;
+
+  const rows: ReactNode[][] = [[]];
+  let rowIndex = 0;
+  let partIndex = 0;
+  const pushTextPart = (part: string) => {
+    if (!part) return;
+    const id = partIndex++;
+    rows[rowIndex]!.push(
+      <Text
+        key={`${keyPrefix}-t${id}`}
+        selectable={selectable}
+        style={[textStyle, styles.inlineText]}
+      >
+        {renderInline(part, palette, 0, `${keyPrefix}-i${id}`)}
+      </Text>,
+    );
+  };
+
+  segments.forEach((segment, segmentIndex) => {
+    if (segment.type === 'text') {
+      const parts = segment.text.split('\n');
+      parts.forEach((part, lineIndex) => {
+        if (lineIndex > 0) {
+          rowIndex += 1;
+          rows.push([]);
+        }
+        pushTextPart(part);
+      });
+      return;
+    }
+    rows[rowIndex]!.push(
+      <LatexFormula
+        key={`${keyPrefix}-m${segmentIndex}`}
+        tex={segment.tex}
+        fontSize={mathFontSize}
+        color={mathColor}
+        display={segment.display}
+        maxWidth={maxWidth}
+      />,
+    );
+  });
+
+  return (
+    <View key={keyPrefix} style={[styles.inlineBlock, containerStyle]}>
+      {rows.map((row, index) => (
+        <View key={`${keyPrefix}-r${index}`} style={styles.inlineRow}>
+          {row}
+        </View>
+      ))}
+    </View>
+  );
+}
 
 function splitTableRow(line: string): string[] {
   let trimmed = line.trim();
@@ -191,6 +279,8 @@ function parseMarkdown(raw: string): Block[] {
   let paragraph: string[] = [];
   let codeLines: string[] | null = null;
   let codeLang = '';
+  let mathDelim: '$$' | '\\]' | null = null;
+  let mathLines: string[] = [];
   let listItems: { marker: string; text: string; indent: number }[] | null = null;
   let quoteLines: string[] | null = null;
 
@@ -225,6 +315,20 @@ function parseMarkdown(raw: string): Block[] {
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!;
 
+    if (mathDelim) {
+      const closeIndex = line.indexOf(mathDelim);
+      if (closeIndex >= 0) {
+        mathLines.push(line.slice(0, closeIndex));
+        const tex = mathLines.join('\n').trim();
+        if (tex) blocks.push({ type: 'math', tex });
+        mathDelim = null;
+        mathLines = [];
+      } else {
+        mathLines.push(line);
+      }
+      continue;
+    }
+
     if (codeLines) {
       if (/^\s*```/.test(line)) {
         blocks.push({ type: 'code', lang: codeLang, text: codeLines.join('\n') });
@@ -247,6 +351,34 @@ function parseMarkdown(raw: string): Block[] {
     if (!line.trim()) {
       flushAll();
       continue;
+    }
+
+    const trimmedLine = line.trim();
+    let openDelim: '$$' | '\\]' | null = null;
+    let firstMathContent = '';
+    if (trimmedLine.startsWith('$$')) {
+      openDelim = '$$';
+      firstMathContent = trimmedLine.slice(2);
+    } else if (trimmedLine.startsWith('\\[')) {
+      openDelim = '\\]';
+      firstMathContent = trimmedLine.slice(2);
+    }
+    if (openDelim) {
+      const closeIndex = firstMathContent.indexOf(openDelim);
+      if (closeIndex >= 0) {
+        const tex = firstMathContent.slice(0, closeIndex).trim();
+        const after = firstMathContent.slice(closeIndex + openDelim.length).trim();
+        if (tex && !after) {
+          flushAll();
+          blocks.push({ type: 'math', tex });
+          continue;
+        }
+      } else {
+        flushAll();
+        mathDelim = openDelim;
+        mathLines = [firstMathContent];
+        continue;
+      }
     }
 
     const heading = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
@@ -316,6 +448,11 @@ function parseMarkdown(raw: string): Block[] {
   }
 
   if (codeLines) blocks.push({ type: 'code', lang: codeLang, text: codeLines.join('\n') });
+  if (mathDelim) {
+    flushAll();
+    const opener = mathDelim === '$$' ? '$$' : '\\[';
+    blocks.push({ type: 'paragraph', text: `${opener}${mathLines.join('\n')}` });
+  }
   flushAll();
   return blocks;
 }
@@ -344,36 +481,78 @@ export const MarkdownText = memo(function MarkdownText({
 }: MarkdownTextProps) {
   const palette = light ? LIGHT_PALETTE : DARK_PALETTE;
   const blocks = useMemo(() => parseMarkdown(text), [text]);
+  const { width: windowWidth } = useWindowDimensions();
+  const [layoutWidth, setLayoutWidth] = useState(0);
   if (!blocks.length) return null;
   const bodyColor = tone === 'muted' ? palette.muted : palette.color;
   const fontSize = compact ? 13 : 15;
   const lineHeight = compact ? 19 : 22;
-  const baseText = [
+  const maxWidth = Math.max(120, layoutWidth > 0 ? layoutWidth : windowWidth - 64);
+  const baseText: StyleProp<TextStyle> = [
     { color: bodyColor, fontSize, lineHeight },
     style,
   ];
+  const handleLayout = (event: LayoutChangeEvent) => {
+    const next = event.nativeEvent.layout.width;
+    if (next > 0 && Math.abs(next - layoutWidth) > 0.5) setLayoutWidth(next);
+  };
 
   return (
-    <View style={styles.root}>
+    <View style={styles.root} onLayout={handleLayout}>
       {blocks.map((block, index) => {
         const key = `b-${index}`;
         if (block.type === 'heading') {
           const size = block.level <= 1 ? 19 : block.level === 2 ? 17 : block.level === 3 ? 15.5 : 14.5;
+          const headingStyle: StyleProp<TextStyle> = [
+            { color: bodyColor, fontSize: size, lineHeight: size + 6, fontWeight: '700' },
+            style,
+          ];
+          const flow = renderMathFlow({
+            keyPrefix: key,
+            text: block.text,
+            palette,
+            textStyle: headingStyle,
+            mathColor: bodyColor,
+            mathFontSize: size,
+            maxWidth,
+            selectable,
+          });
+          if (flow) return flow;
           return (
-            <Text
-              key={key}
-              selectable={selectable}
-              style={[{ color: bodyColor, fontSize: size, lineHeight: size + 6, fontWeight: '700' }, style]}
-            >
+            <Text key={key} selectable={selectable} style={headingStyle}>
               {renderInline(block.text, palette, 0, key)}
             </Text>
           );
         }
         if (block.type === 'paragraph') {
+          const flow = renderMathFlow({
+            keyPrefix: key,
+            text: block.text,
+            palette,
+            textStyle: baseText,
+            mathColor: bodyColor,
+            mathFontSize: fontSize,
+            maxWidth,
+            selectable,
+          });
+          if (flow) return flow;
           return (
             <Text key={key} selectable={selectable} style={baseText}>
               {renderInline(block.text, palette, 0, key)}
             </Text>
+          );
+        }
+        if (block.type === 'math') {
+          return (
+            <View key={key} style={styles.mathBlock}>
+              <LatexFormula
+                tex={block.tex}
+                fontSize={compact ? 14.5 : 16}
+                color={bodyColor}
+                display
+                maxWidth={maxWidth}
+              />
+            </View>
           );
         }
         if (block.type === 'code') {
@@ -386,11 +565,23 @@ export const MarkdownText = memo(function MarkdownText({
           );
         }
         if (block.type === 'quote') {
+          const quoteFlow = renderMathFlow({
+            keyPrefix: `${key}-q`,
+            text: block.text,
+            palette,
+            textStyle: [baseText, { color: palette.muted }],
+            mathColor: palette.muted,
+            mathFontSize: fontSize,
+            maxWidth,
+            selectable,
+          });
           return (
             <View key={key} style={[styles.quote, { borderLeftColor: palette.quoteBar }]}>
-              <Text selectable={selectable} style={[baseText, { color: palette.muted }]}>
-                {renderInline(block.text, palette, 0, key)}
-              </Text>
+              {quoteFlow ?? (
+                <Text selectable={selectable} style={[baseText, { color: palette.muted }]}>
+                  {renderInline(block.text, palette, 0, key)}
+                </Text>
+              )}
             </View>
           );
         }
@@ -400,42 +591,97 @@ export const MarkdownText = memo(function MarkdownText({
         if (block.type === 'list') {
           return (
             <View key={key} style={styles.list}>
-              {block.items.map((item, itemIndex) => (
-                <View
-                  key={`${key}-${itemIndex}`}
-                  style={[styles.listItem, { marginLeft: item.indent * 14 }]}
-                >
-                  <Text selectable={false} style={[baseText, styles.listMarker]}>
-                    {item.marker}
-                  </Text>
-                  <Text selectable={selectable} style={[baseText, styles.listText]}>
-                    {renderInline(item.text, palette, 0, `${key}-${itemIndex}`)}
-                  </Text>
-                </View>
-              ))}
+              {block.items.map((item, itemIndex) => {
+                const itemPrefix = `${key}-${itemIndex}`;
+                const itemFlow = renderMathFlow({
+                  keyPrefix: itemPrefix,
+                  text: item.text,
+                  palette,
+                  textStyle: baseText,
+                  mathColor: bodyColor,
+                  mathFontSize: fontSize,
+                  maxWidth,
+                  selectable,
+                  containerStyle: [styles.listText, styles.inlineBlock],
+                });
+                return (
+                  <View
+                    key={itemPrefix}
+                    style={[styles.listItem, { marginLeft: item.indent * 14 }]}
+                  >
+                    <Text selectable={false} style={[baseText, styles.listMarker]}>
+                      {item.marker}
+                    </Text>
+                    {itemFlow ?? (
+                      <Text selectable={selectable} style={[baseText, styles.listText]}>
+                        {renderInline(item.text, palette, 0, itemPrefix)}
+                      </Text>
+                    )}
+                  </View>
+                );
+              })}
             </View>
           );
         }
         return (
           <View key={key} style={[styles.table, { borderColor: palette.rule }]}>
             <View style={[styles.tableRow, { backgroundColor: palette.codeBg }]}>
-              {block.header.map((cell, cellIndex) => (
-                <View key={`h-${cellIndex}`} style={[styles.tableCell, { borderColor: palette.rule }]}>
-                  <Text selectable={selectable} style={[styles.tableText, { color: bodyColor, fontWeight: '700' }]}>
-                    {renderInline(cell, palette, 0, `${key}-h-${cellIndex}`)}
-                  </Text>
-                </View>
-              ))}
+              {block.header.map((cell, cellIndex) => {
+                const cellPrefix = `${key}-h-${cellIndex}`;
+                const headerStyle: StyleProp<TextStyle> = [
+                  styles.tableText,
+                  { color: bodyColor, fontWeight: '700' },
+                ];
+                const flow = renderMathFlow({
+                  keyPrefix: cellPrefix,
+                  text: cell,
+                  palette,
+                  textStyle: headerStyle,
+                  mathColor: bodyColor,
+                  mathFontSize: 12.5,
+                  maxWidth,
+                  selectable,
+                });
+                return (
+                  <View key={`h-${cellIndex}`} style={[styles.tableCell, { borderColor: palette.rule }]}>
+                    {flow ?? (
+                      <Text selectable={selectable} style={headerStyle}>
+                        {renderInline(cell, palette, 0, cellPrefix)}
+                      </Text>
+                    )}
+                  </View>
+                );
+              })}
             </View>
             {block.rows.map((row, rowIndex) => (
               <View key={`r-${rowIndex}`} style={styles.tableRow}>
-                {block.header.map((_, cellIndex) => (
-                  <View key={`c-${cellIndex}`} style={[styles.tableCell, { borderColor: palette.rule }]}>
-                    <Text selectable={selectable} style={[styles.tableText, { color: bodyColor }]}>
-                      {renderInline(row[cellIndex] ?? '', palette, 0, `${key}-r-${rowIndex}-${cellIndex}`)}
-                    </Text>
-                  </View>
-                ))}
+                {block.header.map((_, cellIndex) => {
+                  const cellPrefix = `${key}-r-${rowIndex}-${cellIndex}`;
+                  const cellText = row[cellIndex] ?? '';
+                  const cellStyle: StyleProp<TextStyle> = [
+                    styles.tableText,
+                    { color: bodyColor },
+                  ];
+                  const flow = renderMathFlow({
+                    keyPrefix: cellPrefix,
+                    text: cellText,
+                    palette,
+                    textStyle: cellStyle,
+                    mathColor: bodyColor,
+                    mathFontSize: 12.5,
+                    maxWidth,
+                    selectable,
+                  });
+                  return (
+                    <View key={`c-${cellIndex}`} style={[styles.tableCell, { borderColor: palette.rule }]}>
+                      {flow ?? (
+                        <Text selectable={selectable} style={cellStyle}>
+                          {renderInline(cellText, palette, 0, cellPrefix)}
+                        </Text>
+                      )}
+                    </View>
+                  );
+                })}
               </View>
             ))}
           </View>
@@ -468,6 +714,22 @@ const inlineStyles = StyleSheet.create({
 const styles = StyleSheet.create({
   root: {
     gap: 6,
+  },
+  mathBlock: {
+    alignItems: 'center',
+    paddingVertical: 2,
+  },
+  inlineBlock: {
+    alignSelf: 'stretch',
+  },
+  inlineRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+  },
+  inlineText: {
+    flexShrink: 1,
+    minWidth: 0,
   },
   codeBlock: {
     borderRadius: 7,

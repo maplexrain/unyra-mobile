@@ -12,8 +12,8 @@ const PANEL_HEIGHT: Record<ComposerPanelKind, number> = {
 /**
  * Animated bottom panel host (WeChat-style): keeps the last panel content mounted while
  * collapsing and pushes the composer up by animating height + opacity + translateY together.
- * The caller keeps the composer's TextInput blurred while the panel is expanded, so the
- * soft keyboard and this panel never occupy the bottom area at the same time.
+ * The caller suppresses the soft keyboard with `showSoftInputOnFocus={false}` while the panel is
+ * expanded, so the field may keep focus (caret + insertion position) without summoning the IME.
  */
 export function ComposerPanelHost({
   expanded,

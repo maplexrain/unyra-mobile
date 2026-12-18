@@ -2,15 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } 
 import {
   ActivityIndicator,
   BackHandler,
+  Dimensions,
   FlatList,
   Keyboard,
-  KeyboardAvoidingView,
+  LayoutAnimation,
   Platform,
   Pressable,
   StyleSheet,
   Text,
   TextInput,
   View,
+  type KeyboardEvent,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { LinkClientState } from '../../link/client';
@@ -150,6 +152,18 @@ function ThinkingBubble({ chat }: { chat: LinkChatSummary }) {
   );
 }
 
+/**
+ * Whether a keyboard event describes an IME that really occupies part of the screen.
+ *
+ * While `showSoftInputOnFocus={false}` a focused field keeps its caret without summoning a
+ * keyboard: iOS implements that with an empty `inputView`, and UIKit may still report it as a
+ * keyboard notification with a zero height. That is not an IME and must never pad or gate anything.
+ */
+function reportsRealKeyboard(event: KeyboardEvent | undefined): boolean {
+  const height = event?.endCoordinates?.height ?? 0;
+  return height > 0;
+}
+
 export function ChatScreen({
   chat,
   linkState,
@@ -183,12 +197,28 @@ export function ChatScreen({
   const [input, setInput] = useState('');
   const [sendError, setSendError] = useState<string | null>(null);
   const [panel, setPanel] = useState<ComposerPanelKind | null>(null);
+  // Whether the soft keyboard currently occupies the bottom of the screen. Kept apart from `panel`
+  // because opening a panel while the IME is up is a hand-off, not an instant switch: the IME has
+  // to let go of the bottom area first, otherwise its inset lifts the freshly opened panel along
+  // with the composer (the "menu rides up on top of the keyboard" bug).
+  const [imeVisible, setImeVisible] = useState(false);
+  // Bottom inset of the docked iOS keyboard. Managed here (instead of KeyboardAvoidingView) so that
+  // a panel owning the bottom edge always means inset 0 — the KAV also caches inset values while
+  // disabled (`enabled={false}` still writes its internal `_bottom`), which used to leave stale
+  // padding behind after a panel session. Android resizes the window by itself, so this stays 0.
+  const [kbInset, setKbInset] = useState(0);
   const [shownPanel, setShownPanel] = useState<ComposerPanelKind>('emoji');
   const [uploads, setUploads] = useState<PendingUpload[]>([]);
   const [selection, setSelection] = useState<{ start: number; end: number } | null>(null);
   const [picking, setPicking] = useState(false);
 
   const panelRef = useRef<ComposerPanelKind | null>(null);
+  const imeVisibleRef = useRef(false);
+  const kbInsetRef = useRef(0);
+  // Focus hand-back for the caret: set when a panel blurs the field while an IME is on screen;
+  // the focus is given back only once the IME has finished hiding (see `restoreCaret`).
+  const restoreCaretRef = useRef(false);
+  const lastFocusAtRef = useRef(0);
   const textInputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const inputRef = useRef('');
   const uploadsRef = useRef<PendingUpload[]>([]);
@@ -236,23 +266,12 @@ export function ChatScreen({
     return () => sub.remove();
   }, [onBack]);
 
-  // WeChat-style mutual exclusion: while an inline panel is open the soft keyboard is not allowed
-  // to occupy the bottom area. `panelRef` is updated synchronously in the handlers so the
-  // keyboardDidShow listener never dismisses the keyboard that was opened to close a panel.
-  useEffect(() => {
-    const blockKeyboard = () => {
-      if (panelRef.current) {
-        Keyboard.dismiss();
-        textInputRef.current?.blur();
-      }
-    };
-    const shownSub = Keyboard.addListener('keyboardDidShow', blockKeyboard);
-    const willSub = Platform.OS === 'ios' ? Keyboard.addListener('keyboardWillShow', blockKeyboard) : null;
-    return () => {
-      shownSub.remove();
-      willSub?.remove();
-    };
-  }, []);
+  // WeChat-style mutual exclusion: while an inline panel is open the soft keyboard never occupies
+  // the bottom area. The primary guard is `showSoftInputOnFocus={panel === null}` on the TextInput,
+  // which keeps the keyboard away even when the field itself holds focus (caret stays, emoji
+  // insertion at any position keeps working). The keyboard tracking further down sequences the
+  // IME → panel hand-off (blur, wait for the hide, then hand the caret back) and keeps the iOS
+  // keyboard inset at 0 whenever a panel owns the bottom edge.
 
   // Cold start: hydrate from AsyncStorage cache before the first network response lands.
   useEffect(() => {
@@ -799,18 +818,201 @@ export function ChatScreen({
   }, []);
 
   const focusInputSoon = useCallback(() => {
+    // Blur → focus is deliberate: after a panel closes `showSoftInputOnFocus` flips back to true,
+    // but a field that kept focus would stay keyboard-less. A fresh focus cycle re-summons the IME.
     requestAnimationFrame(() => {
-      if (mountedRef.current) textInputRef.current?.focus();
+      if (!mountedRef.current) return;
+      const input = textInputRef.current;
+      if (!input) return;
+      input.blur();
+      requestAnimationFrame(() => {
+        if (mountedRef.current) textInputRef.current?.focus();
+      });
     });
   }, []);
 
-  const openPanel = useCallback((next: ComposerPanelKind) => {
-    panelRef.current = next;
-    setShownPanel(next);
-    setPanel(next);
-    Keyboard.dismiss();
-    textInputRef.current?.blur();
+  const blurInput = useCallback(() => {
+    const input = textInputRef.current;
+    if (input) input.blur();
+    else Keyboard.dismiss();
   }, []);
+
+  /*
+   * WeChat-style keyboard ↔ panel hand-off.
+   *
+   * `showSoftInputOnFocus={panel === null}` is the guard that keeps the IME away while a panel is
+   * open, but it has two timing properties that make a naive `blur(); rAF(focus)` loop fail:
+   *
+   *  1. The prop only reaches the native view when React commits. Focusing before that (inside the
+   *     press handler, or a rAF later while the commit is still in flight) lets Android's
+   *     `requestFocusProgrammatically` / iOS's `becomeFirstResponder` summon a real keyboard again.
+   *  2. Retracting an IME that is already on screen is asynchronous. Refocusing while it is still
+   *     animating away cancels the dismissal — no `keyboardDidHide` ever fires.
+   *
+   * The combination used to deadlock the hand-off: the keyboard never left, the panel stayed gated
+   * shut (`panelExpanded` waits for the hide), and every stray `keyboardDidShow` re-ran the same
+   * blur/focus race.
+   *
+   * So the hand-off is split in two: blur now, and give the caret back only after the hide event
+   * has landed (`restoreCaret`, called from `keyboardDidHide` / the safety valve) — by then the
+   * native view has long received `showSoftInputOnFocus=false`, so the focus brings the blinking
+   * caret back without any keyboard.
+   */
+  const restoreCaret = useCallback(() => {
+    if (!restoreCaretRef.current) return;
+    restoreCaretRef.current = false;
+    if (panelRef.current === null) return;
+    requestAnimationFrame(() => {
+      if (!mountedRef.current || panelRef.current === null) return;
+      const input = textInputRef.current;
+      if (!input) return;
+      lastFocusAtRef.current = Date.now();
+      input.focus();
+    });
+  }, []);
+
+  // iOS keyboard inset: only a docked keyboard (reaching the bottom edge of the window) pads the
+  // composer, and only while no panel owns the bottom edge.
+  const setInsetSmooth = useCallback((next: number, event?: KeyboardEvent) => {
+    if (kbInsetRef.current === next) return;
+    const duration = Number(event?.duration) || 0;
+    if (duration > 0) {
+      const easing = event?.easing;
+      const ms = Math.max(duration, 10);
+      LayoutAnimation.configureNext({
+        duration: ms,
+        update: {
+          duration: ms,
+          type: (easing && LayoutAnimation.Types[easing]) || 'keyboard',
+        },
+      });
+    }
+    kbInsetRef.current = next;
+    setKbInset(next);
+  }, []);
+
+  const onKeyboardShow = useCallback(
+    (event: KeyboardEvent) => {
+      if (!reportsRealKeyboard(event)) return;
+      if (panelRef.current !== null) {
+        // An IME is on screen while a panel owns the bottom area. Either the previous hide is
+        // still in flight (Android re-emits didShow for every inset change while the IME is
+        // visible) or this IME ignored `showSoftInputOnFocus` and popped up over the panel.
+        // Retract it; if it appeared right after we handed the caret back, stop handing the caret
+        // back for this panel — otherwise focus and the IME would keep re-summoning each other.
+        if (Date.now() - lastFocusAtRef.current < 800) restoreCaretRef.current = false;
+        blurInput();
+        return;
+      }
+      imeVisibleRef.current = true;
+      setImeVisible(true);
+    },
+    [blurInput],
+  );
+
+  const onKeyboardHide = useCallback(
+    (event?: KeyboardEvent) => {
+      imeVisibleRef.current = false;
+      if (panelRef.current !== null) setImeVisible(false);
+      setInsetSmooth(0, event);
+    },
+    [setInsetSmooth],
+  );
+
+  const onKeyboardDidHide = useCallback(
+    (event: KeyboardEvent) => {
+      onKeyboardHide(event);
+      restoreCaret();
+    },
+    [onKeyboardHide, restoreCaret],
+  );
+
+  const onIosKeyboardWillShow = useCallback(
+    (event: KeyboardEvent) => {
+      if (!reportsRealKeyboard(event)) return;
+      onKeyboardShow(event);
+      if (panelRef.current !== null) return; // a panel owns the bottom edge: never pad
+      const win = Dimensions.get('window').height;
+      const { screenY } = event.endCoordinates;
+      // A docked IME starts inside the window and reaches its bottom edge. Anything else
+      // (zero-origin caret notifications, floating/undocked keyboards) must not pad the composer.
+      if (screenY <= 0 || screenY >= win) return;
+      const overlap = Math.round(win - screenY);
+      if (overlap <= 0 || overlap > win * 0.75) return;
+      setInsetSmooth(overlap, event);
+    },
+    [onKeyboardShow, setInsetSmooth],
+  );
+
+  useEffect(() => {
+    // iOS reports the will* events, which fire as the IME animation starts — the inset collapses
+    // and the panel rises in the same frame, so keyboard and panel trade places on the bottom
+    // edge. The caret is handed back on didHide (hide finished, prop long applied).
+    // Android only emits the did* pair, so there the panel opens once the IME is fully gone.
+    const subs =
+      Platform.OS === 'ios'
+        ? [
+            Keyboard.addListener('keyboardWillShow', onIosKeyboardWillShow),
+            Keyboard.addListener('keyboardWillHide', onKeyboardHide),
+            Keyboard.addListener('keyboardDidHide', onKeyboardDidHide),
+          ]
+        : [
+            Keyboard.addListener('keyboardDidShow', onKeyboardShow),
+            Keyboard.addListener('keyboardDidHide', onKeyboardDidHide),
+          ];
+    return () => {
+      for (const sub of subs) sub.remove();
+    };
+  }, [onIosKeyboardWillShow, onKeyboardShow, onKeyboardHide, onKeyboardDidHide]);
+
+  const openPanel = useCallback(
+    (next: ComposerPanelKind) => {
+      panelRef.current = next;
+      setShownPanel(next);
+      setPanel(next);
+      // Hand-off: while the IME is on screen the panel stays collapsed (`panelExpanded`) and only
+      // `blur()` is issued, which is what makes the IME retract. Focus is NOT put back here: that
+      // race re-summons the IME before `showSoftInputOnFocus=false` is committed and the panel
+      // would never open. `restoreCaret` hands focus back on `keyboardDidHide` instead.
+      const imeUp = imeVisibleRef.current;
+      restoreCaretRef.current = imeUp;
+      setImeVisible(imeUp);
+      // Always blur: with no IME up this is a no-op unless the field holds the caret-only focus,
+      // in which case the `[panel]` effect below hands focus straight back after the commit. If
+      // an IME was up (even if our tracking somehow missed it) this is what retracts it.
+      blurInput();
+    },
+    [blurInput],
+  );
+
+  // Opening a panel while no IME is on screen: this effect runs after the commit that set
+  // `showSoftInputOnFocus=false`, so a focus issued here is ordered after the native prop update
+  // and gives the field the blinking caret without summoning a keyboard.
+  useEffect(() => {
+    if (panel === null) return;
+    if (restoreCaretRef.current || imeVisibleRef.current) return;
+    const input = textInputRef.current;
+    if (!input) return;
+    lastFocusAtRef.current = Date.now();
+    input.focus();
+  }, [panel]);
+
+  // Safety valve: if the hide event never lands (IME refused to retract, or events were missed
+  // while the app was backgrounded), the panel must not stay wedged shut forever — release the
+  // gate, drop any stale inset and hand the caret back.
+  useEffect(() => {
+    if (panel === null) return;
+    const timer = setTimeout(() => {
+      if (panelRef.current === null) return;
+      if (imeVisibleRef.current) {
+        imeVisibleRef.current = false;
+        setImeVisible(false);
+        setInsetSmooth(0);
+      }
+      restoreCaret();
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [panel, restoreCaret, setInsetSmooth]);
 
   const closePanelState = useCallback(() => {
     panelRef.current = null;
@@ -846,10 +1048,6 @@ export function ChatScreen({
     closePanelState();
     focusInputSoon();
   }, [closePanelState, focusInputSoon]);
-
-  const handleInputFocus = useCallback(() => {
-    if (panelRef.current) closePanelState();
-  }, [closePanelState]);
 
   const addPickedUploads = useCallback((items: PendingUpload[], warning?: string) => {
     if (!items.length) return;
@@ -918,12 +1116,14 @@ export function ChatScreen({
 
   const hasInput = input.length > 0 || uploads.length > 0;
   const canSend = connected && (input.trim().length > 0 || uploads.length > 0);
+  // The panel takes over the bottom area only after the IME has let go of it.
+  const panelExpanded = panel !== null && !imeVisible;
 
   return (
-    <KeyboardAvoidingView
-      style={styles.flex}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
+    // `kbInset` is driven by our own keyboard tracking (iOS only) instead of KeyboardAvoidingView:
+    // it can only be non-zero while no panel is open, so the IME inset can never lift an open
+    // panel or leave stale padding behind after the hand-off.
+    <View style={[styles.flex, kbInset > 0 ? { paddingBottom: kbInset } : null]}>
       <View style={styles.container}>
         <View style={styles.header}>
           <Pressable
@@ -1078,7 +1278,9 @@ export function ChatScreen({
           />
         )}
 
-        <SafeAreaView edges={['bottom']} style={styles.inputSafe}>
+        {/* While the iOS keyboard is up `kbInset` already covers the bottom of the screen down to
+            the home indicator, so the safe-area bottom padding is only applied when it is not. */}
+        <SafeAreaView edges={kbInset > 0 ? [] : ['bottom']} style={styles.inputSafe}>
           {sendError ? (
             <Text style={styles.sendError} numberOfLines={2}>
               {sendError}
@@ -1101,7 +1303,7 @@ export function ChatScreen({
                 onChangeText={handleInputChange}
                 onSelectionChange={handleSelectionChange}
                 selection={panel === 'emoji' && selection ? selection : undefined}
-                onFocus={handleInputFocus}
+                showSoftInputOnFocus={panel === null}
                 multiline
                 editable={connected}
                 maxLength={MAX_TEXT_LENGTH}
@@ -1155,7 +1357,7 @@ export function ChatScreen({
             )}
           </View>
           <ComposerPanelHost
-            expanded={panel !== null}
+            expanded={panelExpanded}
             shown={shownPanel}
             onPickEmoji={insertAtCursor}
             onCloseEmoji={handleEmojiCollapse}
@@ -1166,7 +1368,7 @@ export function ChatScreen({
           />
         </SafeAreaView>
       </View>
-    </KeyboardAvoidingView>
+    </View>
   );
 }
 

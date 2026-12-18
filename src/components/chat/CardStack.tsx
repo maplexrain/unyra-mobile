@@ -2,6 +2,7 @@ import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   Easing,
+  PanResponder,
   Pressable,
   StyleSheet,
   Text,
@@ -111,6 +112,41 @@ export const CardStack = memo(function CardStack({
   const pendingAsk = active.kind === 'ask' && active.ask?.status === 'pending';
   const activeTitle = titleOf(active);
 
+  const springBack = () => {
+    Animated.parallel([
+      Animated.spring(tx, { toValue: 0, speed: 18, bounciness: 5, useNativeDriver: true }),
+      Animated.timing(opacity, { toValue: 1, duration: 120, useNativeDriver: true }),
+    ]).start();
+  };
+
+  // Right swipe → next card, left swipe → previous card (replaces tap-to-switch).
+  const panResponder = PanResponder.create({
+    onStartShouldSetPanResponder: () => false,
+    onMoveShouldSetPanResponderCapture: (_evt, gesture) => {
+      if (count < 2 || pendingAsk) return false;
+      return Math.abs(gesture.dx) > 10 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.4;
+    },
+    onPanResponderMove: (_evt, gesture) => {
+      const clamped = Math.max(-64, Math.min(64, gesture.dx));
+      tx.setValue(clamped);
+      opacity.setValue(Math.max(0.55, 1 - Math.abs(clamped) / 180));
+    },
+    onPanResponderRelease: (_evt, gesture) => {
+      const dx = gesture.dx;
+      const shouldFlip = Math.abs(dx) > 46 || (Math.abs(gesture.vx) > 0.6 && Math.abs(dx) > 16);
+      const direction = Math.abs(dx) > 8 ? Math.sign(dx) : Math.sign(gesture.vx);
+      if (shouldFlip && direction > 0) {
+        flipTo(activeIndex + 1, -1);
+      } else if (shouldFlip && direction < 0) {
+        flipTo(activeIndex - 1, 1);
+      } else {
+        springBack();
+      }
+    },
+    onPanResponderTerminate: springBack,
+    onPanResponderTerminationRequest: () => false,
+  });
+
   const avatarNode = showAvatar ? (
     <View style={styles.avatarSlot}>
       <SenderAvatar
@@ -205,37 +241,9 @@ export const CardStack = memo(function CardStack({
             <Text style={styles.countText}>{count} 条消息</Text>
           </View>
           <View style={styles.stackControls}>
-            <Pressable
-              onPress={() => flipTo(activeIndex - 1, -1)}
-              disabled={count < 2}
-              hitSlop={6}
-              style={({ pressed }) => [
-                styles.stepButton,
-                count < 2 && styles.stepDisabled,
-                pressed && count >= 2 ? styles.pressed : null,
-              ]}
-              accessibilityRole="button"
-              accessibilityLabel="上一张卡牌"
-            >
-              <Text style={styles.stepText}>‹</Text>
-            </Pressable>
             <Text style={styles.counterText}>
               {activeIndex + 1}/{count}
             </Text>
-            <Pressable
-              onPress={() => flipTo(activeIndex + 1, 1)}
-              disabled={count < 2}
-              hitSlop={6}
-              style={({ pressed }) => [
-                styles.stepButton,
-                count < 2 && styles.stepDisabled,
-                pressed && count >= 2 ? styles.pressed : null,
-              ]}
-              accessibilityRole="button"
-              accessibilityLabel="下一张卡牌"
-            >
-              <Text style={styles.stepText}>›</Text>
-            </Pressable>
             <Pressable
               onPress={() => setExpanded(true)}
               hitSlop={6}
@@ -309,17 +317,13 @@ export const CardStack = memo(function CardStack({
               />
             ))}
             <View style={[styles.frontLayer, { marginTop: layers.length * LAYER_OFFSET }]}>
-            <Animated.View style={{ opacity, transform: [{ translateX: tx }] }}>
-              <Pressable
-                onPress={() => flipTo(activeIndex + 1, 1)}
-                disabled={count < 2 || pendingAsk}
-                style={({ pressed }) => [
+              <Animated.View
+                {...panResponder.panHandlers}
+                style={[
                   styles.cardFace,
                   styles.frontCard,
-                  pressed && !pendingAsk && count >= 2 ? styles.frontCardPressed : null,
+                  { opacity, transform: [{ translateX: tx }] },
                 ]}
-                accessibilityRole="button"
-                accessibilityLabel={count >= 2 ? '切换下一张卡牌' : undefined}
               >
                 <View style={styles.cardHead}>
                   <View style={styles.ordinalPill}>
@@ -341,11 +345,13 @@ export const CardStack = memo(function CardStack({
                   onAskCancel={onAskCancel}
                   suppressTitle
                 />
-              </Pressable>
-            </Animated.View>
+              </Animated.View>
             </View>
           </View>
         </View>
+        {count >= 2 ? (
+          <Text style={styles.swipeHint}>右划切换下一个 · 左划切换上一个</Text>
+        ) : null}
         <MessageSuggestions
           suggestions={active.suggestions}
           onSuggestion={onSuggestion}
@@ -403,29 +409,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
   },
-  stepButton: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#F2F2F2',
-  },
-  stepDisabled: {
-    opacity: 0.4,
-  },
-  stepText: {
-    fontSize: 14,
-    lineHeight: 16,
-    fontWeight: '700',
-    color: colors.muted,
-  },
   counterText: {
     fontSize: 10.5,
     fontWeight: '600',
     color: colors.faint,
     minWidth: 22,
     textAlign: 'center',
+  },
+  swipeHint: {
+    marginTop: 5,
+    marginRight: 2,
+    fontSize: 10,
+    textAlign: 'right',
+    color: colors.faint,
   },
   expandButton: {
     borderRadius: 6,
@@ -484,9 +480,6 @@ const styles = StyleSheet.create({
     shadowRadius: 7,
     shadowOffset: { width: 0, height: 2 },
     elevation: 3,
-  },
-  frontCardPressed: {
-    backgroundColor: '#FCFCFC',
   },
   cardHead: {
     flexDirection: 'row',

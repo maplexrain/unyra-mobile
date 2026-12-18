@@ -45,7 +45,8 @@
           "barcodeScannerEnabled": true,
           "recordAudioAndroid": false
         }
-      ]
+      ],
+      "expo-notifications"
     ]
   }
 }
