@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { LinkClientState } from '../../link/client';
 import {
@@ -7,6 +7,7 @@ import {
   getMessageCacheStats,
   type MessageCacheStats,
 } from '../../chat/messageCache';
+import type { MessagePushController } from '../../push/useMessagePush';
 import { ConnectedScreen } from '../ConnectedScreen';
 import { ExposureScreen } from '../ExposureScreen';
 import { colors } from '../../theme';
@@ -18,19 +19,22 @@ function formatBytes(bytes: number): string {
 }
 
 /**
- * Settings screen opened from "我的" (or the Home connection banner): LAN connection workflow
- * plus local message cache management.
+ * Settings screen opened from "我的" (or the Home connection banner): LAN connection workflow,
+ * chat push switch plus local message cache management.
  */
 export function SettingsScreen({
   state,
+  push,
   onBack,
 }: {
   state: LinkClientState;
+  push: MessagePushController;
   onBack: () => void;
 }) {
   const [stats, setStats] = useState<MessageCacheStats | null>(null);
   const [clearing, setClearing] = useState(false);
   const [clearedHint, setClearedHint] = useState(false);
+  const [pushHint, setPushHint] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -57,6 +61,21 @@ export function SettingsScreen({
   };
 
   const hasCache = Boolean(stats && stats.entries > 0);
+
+  const pushSubtitle = () => {
+    if (!push.supported) return '当前平台不支持系统通知';
+    if (pushHint) return pushHint;
+    if (!push.enabled) return '已关闭，不会在后台提醒新消息';
+    if (push.permission === 'denied') return '系统已禁止通知，点下方按钮去系统设置开启';
+    if (push.permission === 'granted') return '不在前台时，收到新消息会弹出通知';
+    return '开启后，切到后台也能收到新消息提醒';
+  };
+
+  const handleTogglePush = async (next: boolean) => {
+    setPushHint(null);
+    const res = await push.toggle(next);
+    if (!res.ok && res.error) setPushHint(res.error);
+  };
 
   return (
     <View style={styles.container}>
@@ -91,6 +110,34 @@ export function SettingsScreen({
       </View>
 
       <SafeAreaView edges={['bottom']} style={styles.cacheSafe}>
+        <View style={styles.cacheCard}>
+          <View style={styles.cacheInfo}>
+            <Text style={styles.cacheTitle}>消息推送</Text>
+            <Text style={styles.cacheSub}>{pushSubtitle()}</Text>
+          </View>
+          {push.busy ? (
+            <ActivityIndicator size="small" color={colors.chatGreen} />
+          ) : (
+            <Switch
+              value={push.enabled}
+              onValueChange={(next) => void handleTogglePush(next)}
+              disabled={!push.supported}
+              trackColor={{ false: '#D9D5CC', true: colors.chatGreen }}
+              thumbColor="#FFFFFF"
+              accessibilityLabel="消息推送开关"
+            />
+          )}
+        </View>
+        {push.supported && push.permission === 'denied' && push.enabled ? (
+          <Pressable
+            style={({ pressed }) => [styles.pushLink, pressed && styles.pressed]}
+            onPress={push.openSystemSettings}
+            accessibilityRole="button"
+          >
+            <Text style={styles.pushLinkText}>去系统设置允许通知</Text>
+          </Pressable>
+        ) : null}
+        <View style={styles.cacheDivider} />
         <View style={styles.cacheCard}>
           <View style={styles.cacheInfo}>
             <Text style={styles.cacheTitle}>消息缓存</Text>
@@ -193,6 +240,20 @@ const styles = StyleSheet.create({
     gap: 12,
     paddingHorizontal: 16,
     paddingVertical: 12,
+  },
+  cacheDivider: {
+    height: StyleSheet.hairlineWidth,
+    marginLeft: 16,
+    backgroundColor: colors.divider,
+  },
+  pushLink: {
+    paddingHorizontal: 16,
+    paddingBottom: 10,
+  },
+  pushLinkText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: colors.linkBlue,
   },
   cacheInfo: {
     flex: 1,

@@ -13,6 +13,12 @@ const KEY_KNOWN = 'unyra.link.knownDesktops';
 const KEY_CHAT_READS = 'unyra.link.chatReads';
 const KEY_CHAT_PREFS = 'unyra.link.chatPrefs';
 const KEY_SELECTED_GOALS = 'unyra.link.selectedGoals';
+const KEY_PUSH = 'unyra.link.pushPrefs';
+
+export interface PushPrefs {
+  /** Local chat notifications while the app is backgrounded. On by default, WeChat-style. */
+  enabled: boolean;
+}
 
 async function getRaw(key: string): Promise<string | null> {
   if (Platform.OS === 'web') {
@@ -223,4 +229,20 @@ export async function saveSelectedGoal(desktopId: string, goalId: string | null)
   if (goalId) map[desktopId] = goalId;
   else delete map[desktopId];
   await setRaw(KEY_SELECTED_GOALS, JSON.stringify(map));
+}
+
+/** Chat push preference (local notifications while the app is in the background). */
+export async function loadPushPrefs(): Promise<PushPrefs> {
+  const raw = await getRaw(KEY_PUSH);
+  if (!raw) return { enabled: true };
+  try {
+    const parsed = JSON.parse(raw) as Partial<PushPrefs>;
+    return { enabled: parsed?.enabled !== false };
+  } catch {
+    return { enabled: true };
+  }
+}
+
+export async function savePushPrefs(prefs: PushPrefs): Promise<void> {
+  await setRaw(KEY_PUSH, JSON.stringify({ enabled: prefs.enabled !== false }));
 }

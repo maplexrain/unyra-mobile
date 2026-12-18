@@ -166,6 +166,43 @@ export interface LinkGoalUpdateResponse {
   createdGoalId?: string;
 }
 
+export type LinkGlossKind = 'word' | 'sentence';
+export type LinkGlossSource = 'ai' | 'manual';
+
+export interface LinkGlossTurn {
+  role: 'user' | 'assistant';
+  content: string;
+  at: number;
+}
+
+export interface LinkGloss {
+  id: string;
+  body: string;
+  kind: LinkGlossKind;
+  source: LinkGlossSource;
+  createdAt?: number;
+  thread: LinkGlossTurn[];
+}
+
+export interface LinkGlossEntry {
+  id: string;
+  term: string;
+  annotationId: string;
+  sourceNodeId?: string;
+  sourceTitle?: string;
+  createdAt: number;
+  updatedAt: number;
+  primaryGlossId?: string;
+  glosses: LinkGloss[];
+}
+
+export interface LinkGlossListResponse {
+  ok: true;
+  goalId: string;
+  entries: LinkGlossEntry[];
+  desktopTime: number;
+}
+
 export interface LinkChatUpload {
   name: string;
   mime: string;
@@ -209,4 +246,43 @@ export interface LinkAccountSwitchResponse {
 export interface LinkMediaResponse {
   ok: true;
   dataUrl: string;
+}
+
+export type LinkResourceFormat = 'markdown' | 'text' | 'tex' | 'docx' | 'html';
+
+/**
+ * One node of the selected goal's topology, flattened for mobile. `parentId` mirrors the desktop
+ * topology edges so the mobile resource page can rebuild the same nesting without its own layout
+ * logic.
+ */
+export interface LinkResourceNode {
+  id: string;
+  parentId: string | null;
+  kind: string;
+  title: string;
+  ext?: string;
+  format?: LinkResourceFormat;
+  bytes?: number;
+  updatedAt: number;
+  childCount: number;
+  subtitle?: string;
+  url?: string;
+}
+
+export interface LinkResourceListResponse {
+  ok: true;
+  goalId: string;
+  goalTitle: string;
+  nodes: LinkResourceNode[];
+  desktopTime: number;
+}
+
+export interface LinkResourceContentResponse {
+  ok: true;
+  nodeId: string;
+  title: string;
+  format: LinkResourceFormat;
+  text: string;
+  truncated?: boolean;
+  desktopTime: number;
 }

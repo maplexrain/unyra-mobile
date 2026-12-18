@@ -1,7 +1,7 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { colors } from '../../theme';
 
-export type MainTab = 'chats' | 'me';
+export type MainTab = 'chats' | 'gloss' | 'resource' | 'me';
 
 function TabIcon({ type, color }: { type: MainTab; color: string }) {
   if (type === 'chats') {
@@ -15,6 +15,31 @@ function TabIcon({ type, color }: { type: MainTab; color: string }) {
           </View>
         </View>
         <View style={[styles.bubbleTail, { borderTopColor: color }]} />
+      </View>
+    );
+  }
+  if (type === 'gloss') {
+    return (
+      <View style={styles.iconBox}>
+        <View style={[styles.bookIcon, { borderColor: color }]}>
+          <View style={[styles.bookSpine, { backgroundColor: color }]} />
+          <View style={styles.bookLines}>
+            <View style={[styles.bookLine, { backgroundColor: color }]} />
+            <View style={[styles.bookLine, { backgroundColor: color }]} />
+            <View style={[styles.bookLineShort, { backgroundColor: color }]} />
+          </View>
+        </View>
+      </View>
+    );
+  }
+  if (type === 'resource') {
+    return (
+      <View style={styles.iconBox}>
+        <View style={styles.stackLayers}>
+          <View style={[styles.stackLayer, styles.stackLayerBack, { borderColor: color }]} />
+          <View style={[styles.stackLayer, styles.stackLayerMid, { borderColor: color }]} />
+          <View style={[styles.stackLayer, styles.stackLayerFront, { borderColor: color }]} />
+        </View>
       </View>
     );
   }
@@ -66,6 +91,8 @@ export function BottomTabBar({
   return (
     <View style={styles.bar}>
       {renderTab('chats', '消息')}
+      {renderTab('gloss', '释义')}
+      {renderTab('resource', '资源')}
       {renderTab('me', '我的')}
     </View>
   );
@@ -129,6 +156,60 @@ const styles = StyleSheet.create({
     borderTopWidth: 5,
     borderLeftColor: 'transparent',
     borderRightColor: 'transparent',
+  },
+  bookIcon: {
+    width: 22,
+    height: 21,
+    borderWidth: 1.8,
+    borderRadius: 5,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 4,
+    gap: 3,
+  },
+  bookSpine: {
+    width: 1.8,
+    height: 16,
+    borderRadius: 1,
+  },
+  bookLines: {
+    flex: 1,
+    gap: 3,
+  },
+  bookLine: {
+    height: 1.8,
+    borderRadius: 1,
+  },
+  bookLineShort: {
+    height: 1.8,
+    width: '65%',
+    borderRadius: 1,
+  },
+  stackLayers: {
+    width: 24,
+    height: 22,
+  },
+  stackLayer: {
+    position: 'absolute',
+    width: 17,
+    height: 9,
+    borderRadius: 3,
+    borderWidth: 1.6,
+    backgroundColor: 'transparent',
+  },
+  stackLayerBack: {
+    top: 0,
+    left: 6,
+    opacity: 0.45,
+  },
+  stackLayerMid: {
+    top: 4.5,
+    left: 3,
+    opacity: 0.7,
+  },
+  stackLayerFront: {
+    top: 9,
+    left: 0,
   },
   personHead: {
     position: 'absolute',

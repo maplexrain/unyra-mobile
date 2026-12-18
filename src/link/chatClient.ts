@@ -14,9 +14,12 @@ import type {
   LinkChatUpload,
   LinkGoalListResponse,
   LinkGoalUpdateResponse,
+  LinkGlossListResponse,
   LinkMediaResponse,
   LinkProfileListResponse,
   LinkProfileUpdateResponse,
+  LinkResourceContentResponse,
+  LinkResourceListResponse,
   LinkUserProfile,
 } from './chatProtocol';
 
@@ -38,6 +41,7 @@ const ERROR_LABELS: Record<string, string> = {
   unauthorized: '登录令牌已失效，请重新配对',
   missing_rel: '缺少图片标识',
   invalid_goal_update: '目标管理参数无效',
+  missing_goal_id: '缺少目标标识',
   missing_user_id: '缺少用户标识',
   invalid_ask_action: '确认表单操作无效',
   invalid_ask_answers: '确认表单答案格式无效',
@@ -223,8 +227,37 @@ export async function updateGoal(
   );
 }
 
+export async function fetchGlosses(goalId: string): Promise<ChatResult<LinkGlossListResponse>> {
+  return chatRequest<LinkGlossListResponse>(
+    `/api/link/glosses?goalId=${encodeURIComponent(goalId)}`,
+    { method: 'GET' },
+    8000,
+  );
+}
+
 export async function fetchProfiles(): Promise<ChatResult<LinkProfileListResponse>> {
   return chatRequest<LinkProfileListResponse>('/api/link/profile', { method: 'GET' }, 6000);
+}
+
+/** Resource tree of the selected goal, ordered by the desktop topology. */
+export async function fetchResources(goalId: string): Promise<ChatResult<LinkResourceListResponse>> {
+  return chatRequest<LinkResourceListResponse>(
+    `/api/link/resources?goalId=${encodeURIComponent(goalId)}`,
+    { method: 'GET' },
+    10000,
+  );
+}
+
+/** Document body for one resource node, already converted to Markdown on the desktop side. */
+export async function fetchResourceContent(
+  goalId: string,
+  nodeId: string,
+): Promise<ChatResult<LinkResourceContentResponse>> {
+  return chatRequest<LinkResourceContentResponse>(
+    `/api/link/resources/content?goalId=${encodeURIComponent(goalId)}&nodeId=${encodeURIComponent(nodeId)}`,
+    { method: 'GET' },
+    20000,
+  );
 }
 
 export type ProfileUpdatePatch = Partial<
